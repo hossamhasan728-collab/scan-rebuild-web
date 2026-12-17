@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Scan Rebuild — AI PDF Reconstruction Studio</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script>tailwind.config = { darkMode: 'class' };</script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
@@ -65,9 +66,12 @@
       margin: 0 auto 24px auto;
       box-shadow: 0 12px 40px -12px rgba(15, 23, 42, 0.18);
       border-radius: 14px;
-      overflow: hidden;
+      overflow: clip;
       border: 1px solid #e2e8f0;
       position: relative;
+      display: flex;
+      flex-direction: column;
+      aspect-ratio: 1 / 1.4142; /* replaced per page with the original page ratio */
     }
 
     .doc-top-strip {
@@ -79,7 +83,9 @@
 
     .doc-body {
       padding: 20px 26px 16px 26px;
+      flex: 1 1 auto;
     }
+    .doc-top-strip, .doc-footer { flex-shrink: 0; }
 
     @media (max-width: 640px) {
       .doc-body { padding: 16px 16px 14px 16px; }
@@ -238,6 +244,15 @@
     }
     .thumb-card:hover { transform: translateY(-2px); }
 
+    .page-pair { display: block; }
+    .orig-pane { display: none; margin: 0; }
+    .orig-pane img { width: 100%; border-radius: 10px; border: 1px solid #e2e8f0; background: #fff; }
+    body.show-orig .page-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; max-width: 1280px; margin: 0 auto 24px; }
+    body.show-orig .page-pair .doc-page { margin: 0; }
+    body.show-orig .orig-pane { display: block; }
+    @media (max-width: 900px) { body.show-orig .page-pair { grid-template-columns: 1fr; } }
+    .doc-body[contenteditable="true"] { outline: 2px dashed var(--accent-secondary); outline-offset: -4px; }
+
     @media print {
       @page { size: A4; margin: 10mm; }
       body { background: #ffffff !important; }
@@ -251,7 +266,8 @@
         max-width: none !important;
         page-break-after: always;
       }
-      .doc-page:last-child { page-break-after: auto; }
+      .page-pair:last-child .doc-page { page-break-after: auto; }
+      .orig-pane { display: none !important; }
       .doc-body { padding: 20px 16px !important; }
       * {
         -webkit-print-color-adjust: exact !important;
@@ -448,6 +464,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h3 id="progressStatus" class="font-extrabold text-lg">جاري التجهيز...</h3>
             <button id="btnCancel" class="px-4 py-1.5 rounded-xl text-xs font-bold border border-red-300 text-red-600 hover:bg-red-50 transition" data-i18n="cancel">إلغاء وحفظ المكتمل</button>
+            <button id="btnRetryFailed" class="hidden px-4 py-1.5 rounded-xl text-xs font-bold border border-amber-300 text-amber-700 hover:bg-amber-50 transition"></button>
           </div>
           <div class="w-full h-3 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
             <div id="progressBar" class="h-full progress-grad rounded-full transition-all duration-300" style="width: 0%"></div>
@@ -490,6 +507,14 @@
           <i data-lucide="copy" class="w-4 h-4"></i>
           <span data-i18n="copyText">نسخ النص</span>
         </button>
+        <button id="btnToggleOrig" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition">
+          <i data-lucide="columns-2" class="w-4 h-4"></i>
+          <span data-i18n="showOrig">عرض الأصل جنب النص</span>
+        </button>
+        <button id="btnToggleEdit" class="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition">
+          <i data-lucide="pencil" class="w-4 h-4"></i>
+          <span data-i18n="editText">تعديل النص</span>
+        </button>
       </div>
     </section>
 
@@ -528,10 +553,12 @@
         startRebuild: 'ابدأ إعادة البناء الاحترافية',
         cancel: 'إلغاء وحفظ المكتمل',
         outputReady: 'الـ PDF الاحترافي جاهز!',
-        downloadPdf: 'تحميل PDF مباشر',
-        exportPdf: 'طباعة / حفظ كـ PDF',
+        downloadPdf: 'تحميل PDF (صور)',
+        exportPdf: 'طباعة / PDF نصي قابل للتحديد',
         downloadHtml: 'تحميل HTML',
-        copyText: 'نسخ النص'
+        copyText: 'نسخ النص',
+        showOrig: 'عرض الأصل جنب النص',
+        editText: 'تعديل النص'
       },
       en: {
         tagline: 'AI-Powered PDF Reconstruction Studio',
@@ -557,10 +584,12 @@
         startRebuild: 'Start Professional Rebuild',
         cancel: 'Cancel & Keep Done',
         outputReady: 'Your Styled PDF is Ready!',
-        downloadPdf: 'Download PDF',
-        exportPdf: 'Print / Save PDF',
+        downloadPdf: 'Download PDF (images)',
+        exportPdf: 'Print / Selectable-text PDF',
         downloadHtml: 'Download HTML',
-        copyText: 'Copy Text'
+        copyText: 'Copy Text',
+        showOrig: 'Show original beside text',
+        editText: 'Edit text'
       }
     };
 
@@ -572,7 +601,8 @@
       fileName: '',
       totalPages: 0,
       selectedPages: new Set(),
-      rebuiltPages: [], // [{ pageNum, blocks, isSample }]
+      rebuiltPages: [], // [{ pageNum, blocks, isSample, srcUrl }]
+      failedPages: [],
       cancelRequested: false,
       running: false
     };
@@ -687,9 +717,30 @@
       }
     }
 
+    async function drawThumb(i) {
+      try {
+        const page = await state.pdfDoc.getPage(i);
+        const vp = page.getViewport({ scale: 0.35 });
+        const canvas = document.getElementById(`thumb-c-${i}`);
+        if (canvas) {
+          canvas.width = vp.width;
+          canvas.height = vp.height;
+          await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
+        }
+      } catch (_) {}
+    }
+
     async function renderThumbnails() {
       const grid = $('thumbsGrid');
       grid.innerHTML = '';
+      // Draw thumbnails only when they scroll into view (keeps big books fast)
+      const io = new IntersectionObserver((entries) => {
+        for (const en of entries) {
+          if (!en.isIntersecting) continue;
+          io.unobserve(en.target);
+          drawThumb(Number(en.target.dataset.page));
+        }
+      }, { root: grid, rootMargin: '300px' });
       for (let i = 1; i <= state.totalPages; i++) {
         const card = document.createElement('button');
         card.type = 'button';
@@ -710,18 +761,7 @@
           updateSelectionSummary();
         });
         grid.appendChild(card);
-
-        // Lazy render sequentially so RAM stays low
-        try {
-          const page = await state.pdfDoc.getPage(i);
-          const vp = page.getViewport({ scale: 0.35 });
-          const canvas = document.getElementById(`thumb-c-${i}`);
-          if (canvas) {
-            canvas.width = vp.width;
-            canvas.height = vp.height;
-            await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
-          }
-        } catch (_) {}
+        io.observe(card);
       }
     }
 
@@ -771,6 +811,17 @@
       return { canvas, base64 };
     }
 
+    function makeSrcPreview(canvas) {
+      const w = Math.min(700, canvas.width);
+      const h = Math.round(canvas.height * w / canvas.width);
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      c.getContext('2d').drawImage(canvas, 0, 0, w, h);
+      const url = c.toDataURL('image/jpeg', 0.7);
+      c.width = 0; c.height = 0;
+      return url;
+    }
+
     function cropBoxToDataUrl(sourceCanvas, box2d) {
       if (!Array.isArray(box2d) || box2d.length !== 4) return null;
       const [ymin, xmin, ymax, xmax] = box2d.map((v) => Math.max(0, Math.min(1000, Number(v) || 0)));
@@ -793,9 +844,7 @@
     async function callGeminiVision(jpegBase64, apiKey, primaryModel) {
       const candidates = Array.from(new Set([
         primaryModel,
-        'gemini-3.5-flash-lite',
-        'gemini-3.1-flash-lite',
-        'gemini-3.8-flash'
+        ...Array.from(document.querySelectorAll('#modelSelect option')).map((o) => o.value)
       ]));
 
       const prompt = `You are an expert OCR engine and professional document typesetter for Arabic and English scanned PDFs (including medical textbooks and academic handouts).
@@ -817,11 +866,11 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
       let lastErr = null;
       for (const m of candidates) {
         for (let attempt = 0; attempt < 2; attempt++) {
-          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(apiKey)}`;
+          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`;
           try {
             const res = await fetch(endpoint, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
               body: JSON.stringify({
                 contents: [{
                   parts: [
@@ -874,11 +923,15 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
 
     function renderDocumentPages() {
       const container = $('outputContainer');
-      container.innerHTML = '';
+      const wanted = new Set(state.rebuiltPages.map((p) => p.pageNum));
+      container.querySelectorAll('.page-pair').forEach((el) => { if (!wanted.has(Number(el.dataset.pageNum))) el.remove(); });
+      const existing = new Set(Array.from(container.querySelectorAll('.page-pair')).map((el) => Number(el.dataset.pageNum)));
 
       for (const pageObj of state.rebuiltPages) {
+        if (existing.has(pageObj.pageNum)) continue; // already drawn (keeps manual edits)
         const pageEl = document.createElement('article');
         pageEl.className = 'doc-page';
+        if (pageObj.aspect) pageEl.style.aspectRatio = `1 / ${pageObj.aspect.toFixed(4)}`;
 
         let innerHtml = '';
         for (const b of pageObj.blocks) {
@@ -886,19 +939,19 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
           const text = escapeHtml(b.text || '');
           switch (b.type) {
             case 'TITLE':
-              innerHtml += `<div class="doc-title-banner" dir="${dir}">${text}</div>`;
+              innerHtml += `<div class="doc-title-banner" dir="auto">${text}</div>`;
               break;
             case 'HEADING':
-              innerHtml += `<h2 class="doc-heading" dir="${dir}">${text}</h2>`;
+              innerHtml += `<h2 class="doc-heading" dir="auto">${text}</h2>`;
               break;
             case 'SUBHEADING':
-              innerHtml += `<h3 class="doc-subheading" dir="${dir}">${text}</h3>`;
+              innerHtml += `<h3 class="doc-subheading" dir="auto">${text}</h3>`;
               break;
             case 'CALLOUT':
-              innerHtml += `<div class="doc-callout" dir="${dir}">${text}</div>`;
+              innerHtml += `<div class="doc-callout" dir="auto">${text}</div>`;
               break;
             case 'BULLET':
-              innerHtml += `<div class="doc-bullet" dir="${dir}"><span class="doc-bullet-dot"></span><span>${text.replace(/^[•\-*]\s*/, '')}</span></div>`;
+              innerHtml += `<div class="doc-bullet" dir="auto"><span class="doc-bullet-dot"></span><span>${text.replace(/^[•\-*]\s*/, '')}</span></div>`;
               break;
             case 'TABLE':
               if (Array.isArray(b.headers) || Array.isArray(b.rows)) {
@@ -909,24 +962,35 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
               break;
             case 'IMAGE':
               if (b.imgDataUrl) {
-                const cap = b.caption ? `<div class="doc-image-caption" dir="${dir}">${escapeHtml(b.caption)}</div>` : '';
+                const cap = b.caption ? `<div class="doc-image-caption" dir="auto">${escapeHtml(b.caption)}</div>` : '';
                 innerHtml += `<figure class="doc-image-card"><img src="${b.imgDataUrl}" alt="${escapeHtml(b.caption || 'Figure')}" />${cap}</figure>`;
               }
               break;
             default:
-              if (text) innerHtml += `<p class="doc-paragraph" dir="${dir}">${text}</p>`;
+              if (text) innerHtml += `<p class="doc-paragraph" dir="auto">${text}</p>`;
           }
         }
 
         pageEl.innerHTML = `
           <div class="doc-top-strip"><div class="s1"></div><div class="s2"></div></div>
-          <div class="doc-body">${innerHtml}</div>
+          <div class="doc-body"${document.body.classList.contains('editing') ? ' contenteditable="true"' : ''}>${innerHtml}</div>
           <div class="doc-footer" dir="ltr">
             <span>Scan Rebuild Studio ${pageObj.isSample ? '• Demo Preview' : ''}</span>
             <span>Page ${pageObj.pageNum}</span>
           </div>
         `;
-        container.appendChild(pageEl);
+        const pair = document.createElement('div');
+        pair.className = 'page-pair';
+        pair.dataset.pageNum = String(pageObj.pageNum);
+        if (pageObj.srcUrl) {
+          const fig = document.createElement('figure');
+          fig.className = 'orig-pane no-print';
+          fig.innerHTML = `<img src="${pageObj.srcUrl}" alt="Original page ${pageObj.pageNum}" />`;
+          pair.appendChild(fig);
+        }
+        pair.appendChild(pageEl);
+        const next = Array.from(container.children).find((el) => Number(el.dataset.pageNum) > pageObj.pageNum);
+        container.insertBefore(pair, next || null);
       }
 
       $('outputToolbar').classList.remove('hidden');
@@ -949,7 +1013,19 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
       $('statTotal').textContent = `${state.lang === 'ar' ? 'الإجمالي' : 'Total'}: ${total}`;
     }
 
-    async function startRebuild() {
+    function updateRetryBtn() {
+      const b = $('btnRetryFailed');
+      const n = state.failedPages.length;
+      b.classList.toggle('hidden', n === 0);
+      if (!n) return;
+      const list = state.failedPages.slice().sort((a, c) => a - c).join(', ');
+      const ar = state.lang === 'ar';
+      b.textContent = ar ? `أعد المحاولة للصفحات الفاشلة (${n})` : `Retry failed pages (${n})`;
+      showToast(ar ? `تعذّر بناء الصفحات: ${list}` : `Could not rebuild pages: ${list}`, true);
+    }
+
+    async function startRebuild(pagesOverride) {
+      const retry = Array.isArray(pagesOverride);
       const apiKey = $('apiKeyInput').value.trim();
       if (!apiKey) {
         showToast(state.lang === 'ar' ? 'أدخل Gemini API Key أولاً (أو اضغط "جرّب مثال حي")' : 'Enter a Gemini API Key first (or click Try Live Sample)', true);
@@ -959,12 +1035,14 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
       if (!state.pdfDoc || state.selectedPages.size === 0) return;
       persistKeyIfChecked();
 
-      const ordered = Array.from(state.selectedPages).sort((a, b) => a - b);
+      const ordered = (retry ? pagesOverride : Array.from(state.selectedPages)).slice().sort((a, b) => a - b);
       const model = $('modelSelect').value;
 
       state.running = true;
       state.cancelRequested = false;
-      state.rebuiltPages = [];
+      if (!retry) { state.rebuiltPages = []; $('outputContainer').innerHTML = ''; }
+      state.failedPages = [];
+      $('btnRetryFailed').classList.add('hidden');
       $('btnStart').disabled = true;
       $('progressSection').classList.remove('hidden');
       $('outputToolbar').classList.add('hidden');
@@ -993,14 +1071,17 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
               if (croppedUrl) b.imgDataUrl = croppedUrl;
             }
           }
+          const srcUrl = makeSrcPreview(srcCanvas);
+          const aspect = srcCanvas.height / srcCanvas.width;
           srcCanvas.width = 0; srcCanvas.height = 0;
-          state.rebuiltPages.push({ pageNum, blocks, isSample: false });
+          state.rebuiltPages.push({ pageNum, blocks, isSample: false, srcUrl, aspect });
           // Always keep reconstructed pages in exact original order
           state.rebuiltPages.sort((a, b) => a.pageNum - b.pageNum);
           done++;
           renderDocumentPages();
         } catch (err) {
           showToast(`Page ${pageNum}: ${err.message}`, true);
+          state.failedPages.push(pageNum);
           done++;
         }
         updateProgress(done, ordered.length, state.lang === 'ar' ? `تم إنجاز ${done} من ${ordered.length}` : `Completed ${done} of ${ordered.length}`);
@@ -1017,13 +1098,15 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
 
       state.running = false;
       $('btnStart').disabled = false;
+      updateRetryBtn();
       if (state.rebuiltPages.length > 0) {
-        showToast(state.lang === 'ar' ? 'اكتملت إعادة البناء بنجاح!' : 'Reconstruction complete!');
+        if (!state.failedPages.length) showToast(state.lang === 'ar' ? 'اكتملت إعادة البناء بنجاح!' : 'Reconstruction complete!');
         $('outputToolbar').scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     }
 
     function loadSamplePreview() {
+      $('outputContainer').innerHTML = '';
       state.rebuiltPages = [{
         pageNum: 1,
         isSample: true,
@@ -1114,7 +1197,25 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
       updateSelectionSummary();
     });
 
-    $('btnStart').addEventListener('click', startRebuild);
+    $('btnStart').addEventListener('click', () => startRebuild());
+    $('btnRetryFailed').addEventListener('click', () => {
+      if (state.running || !state.failedPages.length) return;
+      startRebuild(state.failedPages.slice());
+    });
+    $('btnToggleOrig').addEventListener('click', () => {
+      const on = document.body.classList.toggle('show-orig');
+      if (on && !state.rebuiltPages.some((p) => p.srcUrl)) {
+        showToast(state.lang === 'ar' ? 'الأصل متاح للصفحات اللي اتبنت من ملف PDF فقط' : 'Originals are available for pages rebuilt from a PDF only', true);
+      }
+    });
+    $('btnToggleEdit').addEventListener('click', () => {
+      const on = document.body.classList.toggle('editing');
+      document.querySelectorAll('#outputContainer .doc-body').forEach((el) => {
+        if (on) el.setAttribute('contenteditable', 'true'); else el.removeAttribute('contenteditable');
+      });
+      showToast(on ? (state.lang === 'ar' ? 'وضع التعديل شغّال — اضغط على أي نص وعدّله' : 'Edit mode on — click any text to edit')
+                   : (state.lang === 'ar' ? 'تم إيقاف وضع التعديل' : 'Edit mode off'));
+    });
     $('btnCancel').addEventListener('click', () => { state.cancelRequested = true; });
     $('btnDownloadPdf').addEventListener('click', async () => {
       const pageEls = Array.from(document.querySelectorAll('#outputContainer .doc-page'));
@@ -1129,7 +1230,7 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
           return;
         }
         const { jsPDF } = window.jspdf;
-        const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
+        let pdf = null;
         const pdfW = 210;
         const pdfH = 297;
         const pad = 4; // 4mm clean white margin around each page
@@ -1156,6 +1257,7 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
           clone.style.boxShadow = 'none';
           clone.style.borderRadius = '0';
           clone.style.border = 'none';
+          clone.querySelectorAll('[contenteditable]').forEach((el) => el.removeAttribute('contenteditable'));
           stage.appendChild(clone);
 
           // Wait one animation frame for fonts/layout
@@ -1172,22 +1274,20 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
             logging: false
           });
 
-          const imgData = canvas.toDataURL('image/jpeg', 0.95);
-          const ratio = Math.min(availW / canvas.width, availH / canvas.height);
-          const drawW = canvas.width * ratio;
-          const drawH = canvas.height * ratio;
-          const offsetX = (pdfW - drawW) / 2;
-          const offsetY = pad; // align cleanly at top of A4
-
-          if (i > 0) pdf.addPage();
-          pdf.addImage(imgData, 'JPEG', offsetX, offsetY, drawW, drawH);
+          // One sheet per rebuilt page, shaped like the original page (A4 width, original ratio).
+          // Text is never shrunk: if content runs longer, the sheet grows taller instead of adding pages.
+          const sheetH = pdfW * canvas.height / canvas.width;
+          const orient = sheetH >= pdfW ? 'portrait' : 'landscape';
+          if (!pdf) pdf = new jsPDF({ unit: 'mm', format: [pdfW, sheetH], orientation: orient });
+          else pdf.addPage([pdfW, sheetH], orient);
+          pdf.addImage(canvas.toDataURL('image/jpeg', 0.95), 'JPEG', 0, 0, pdfW, sheetH);
           canvas.width = 0; canvas.height = 0;
         }
         stage.remove();
 
         const outName = `${(state.fileName || 'ScanRebuild').replace(/\.pdf$/i, '')}_rebuilt.pdf`;
         pdf.save(outName);
-        showToast(state.lang === 'ar' ? `تم تحميل PDF (${pageEls.length} صفحة = نفس عدد الصفحات الأصلية)` : `Downloaded ${pageEls.length} page PDF (1-to-1 fit)!`);
+        showToast(state.lang === 'ar' ? `تم تحميل PDF (${pdf.getNumberOfPages()} صفحة بنفس نسبة الصفحات الأصلية)` : `Downloaded PDF (${pdf.getNumberOfPages()} pages)`);
       } catch (err) {
         showToast((state.lang === 'ar' ? 'تعذّر التحميل: ' : 'Download failed: ') + (err?.message || ''), true);
       } finally {
@@ -1206,6 +1306,8 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
     $('btnDownloadHtml').addEventListener('click', () => {
       const clone = document.documentElement.cloneNode(true);
       clone.querySelectorAll('.no-print').forEach((el) => el.remove());
+      clone.querySelectorAll('[contenteditable]').forEach((el) => el.removeAttribute('contenteditable'));
+      clone.querySelector('body').classList.remove('editing', 'show-orig');
       const blob = new Blob(['<!DOCTYPE html>\n' + clone.outerHTML], { type: 'text/html;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
