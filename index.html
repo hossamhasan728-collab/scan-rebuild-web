@@ -289,13 +289,11 @@
       border-bottom-color: #2dd4bf;
     }
 
-    html.dark[data-doc-theme="emerald"] #outputContainer .doc-heading,
     body.dark[data-doc-theme="emerald"] #outputContainer .doc-heading {
       color: #6ee7b7;
       border-bottom-color: #38bdf8;
     }
 
-    html.dark[data-doc-theme="slate"] #outputContainer .doc-heading,
     body.dark[data-doc-theme="slate"] #outputContainer .doc-heading {
       color: #cbd5e1;
       border-bottom-color: #818cf8;
@@ -537,6 +535,17 @@
           </div>
           <button id="btnSelectAll" class="px-3 py-1.5 rounded-xl text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950 transition" data-i18n="selectAll">تحديد الكل</button>
           <button id="btnClearAll" class="px-3 py-1.5 rounded-xl text-xs font-bold text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition" data-i18n="clearAll">إلغاء الكل</button>
+        </div>
+      </div>
+
+      <div id="resumeBanner" class="hidden rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-2 text-xs sm:text-sm font-bold text-amber-800 dark:text-amber-200">
+          <i data-lucide="history" class="w-4 h-4 shrink-0"></i>
+          <span id="resumeBannerText">تم العثور على تقدّم محفوظ لهذا الملف</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="btnResumeSaved" type="button" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white transition">استعادة واختيار المتبقي</button>
+          <button id="btnDiscardSaved" type="button" class="px-3 py-1.5 rounded-xl text-xs font-bold border border-amber-400 dark:border-amber-700 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition">بدء جديد</button>
         </div>
       </div>
 
@@ -821,6 +830,7 @@
         $('selectedFileLabel').textContent = `${file.name} (${doc.numPages} pages)`;
         $('pagesSection').classList.remove('hidden');
         updateSelectionSummary();
+        await checkSavedCheckpoint();
         await renderThumbnails();
         $('pagesSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
       } catch (err) {
@@ -828,9 +838,119 @@
       }
     }
 
+    // ===== Automatic Checkpoint / Resume (IndexedDB) =====
+    let thumbObserver = null;
+    const DB_NAME = 'sr_checkpoints_v1';
+    const STORE_NAME = 'pages';
+
+    function getSessionKey() {
+      return state.fileName && state.totalPages ? `${state.fileName}__${state.totalPages}` : '';
+    }
+
+    function openCheckpointDB() {
+      return new Promise((resolve, reject) => {
+        if (!window.indexedDB) return reject(new Error('IndexedDB unavailable'));
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(STORE_NAME)) {
+            const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+            store.createIndex('sessionKey', 'sessionKey', { unique: false });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function savePageCheckpoint(pageObj) {
+      const sessionKey = getSessionKey();
+      if (!sessionKey || pageObj.isSample) return;
+      try {
+        const db = await openCheckpointDB();
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put({
+          id: `${sessionKey}::${pageObj.pageNum}`,
+          sessionKey,
+          pageNum: pageObj.pageNum,
+          pageObj,
+          updatedAt: Date.now()
+        });
+      } catch (_) {}
+    }
+
+    async function loadSessionCheckpoints(sessionKey) {
+      if (!sessionKey) return [];
+      try {
+        const db = await openCheckpointDB();
+        return await new Promise((resolve) => {
+          const tx = db.transaction(STORE_NAME, 'readonly');
+          const idx = tx.objectStore(STORE_NAME).index('sessionKey');
+          const req = idx.getAll(sessionKey);
+          req.onsuccess = () => {
+            const items = (req.result || []).map((r) => r.pageObj).filter(Boolean);
+            items.sort((a, b) => a.pageNum - b.pageNum);
+            resolve(items);
+          };
+          req.onerror = () => resolve([]);
+        });
+      } catch (_) {
+        return [];
+      }
+    }
+
+    async function clearSessionCheckpoints(sessionKey) {
+      if (!sessionKey) return;
+      try {
+        const db = await openCheckpointDB();
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        const idx = store.index('sessionKey');
+        const req = idx.getAllKeys(sessionKey);
+        req.onsuccess = () => {
+          (req.result || []).forEach((k) => store.delete(k));
+        };
+      } catch (_) {}
+    }
+
+    async function checkSavedCheckpoint() {
+      const banner = $('resumeBanner');
+      const saved = await loadSessionCheckpoints(getSessionKey());
+      state._pendingCheckpoint = saved;
+      if (saved.length > 0) {
+        $('resumeBannerText').textContent = state.lang === 'ar'
+          ? `تم العثور على تقدّم محفوظ (${saved.length} من ${state.totalPages} صفحة) — هل تريد الاستكمال؟`
+          : `Found saved progress (${saved.length} of ${state.totalPages} pages) — resume?`;
+        banner.classList.remove('hidden');
+        lucide.createIcons();
+      } else {
+        banner.classList.add('hidden');
+      }
+    }
+
+    async function renderSingleThumbnail(pageNum) {
+      const canvas = document.getElementById(`thumb-c-${pageNum}`);
+      if (!canvas || canvas.dataset.rendered === '1' || !state.pdfDoc) return;
+      canvas.dataset.rendered = '1';
+      try {
+        const page = await state.pdfDoc.getPage(pageNum);
+        const vp = page.getViewport({ scale: 0.35 });
+        canvas.width = vp.width;
+        canvas.height = vp.height;
+        await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
+      } catch (_) {}
+    }
+
     async function renderThumbnails() {
       const grid = $('thumbsGrid');
+      if (thumbObserver) {
+        thumbObserver.disconnect();
+        thumbObserver = null;
+      }
       grid.innerHTML = '';
+
+      const frag = document.createDocumentFragment();
+      const cards = [];
       for (let i = 1; i <= state.totalPages; i++) {
         const card = document.createElement('button');
         card.type = 'button';
@@ -850,19 +970,26 @@
           syncThumbUI(i);
           updateSelectionSummary();
         });
-        grid.appendChild(card);
+        frag.appendChild(card);
+        cards.push(card);
+      }
+      grid.appendChild(frag);
 
-        // Lazy render sequentially so RAM stays low
-        try {
-          const page = await state.pdfDoc.getPage(i);
-          const vp = page.getViewport({ scale: 0.35 });
-          const canvas = document.getElementById(`thumb-c-${i}`);
-          if (canvas) {
-            canvas.width = vp.width;
-            canvas.height = vp.height;
-            await page.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
+      if ('IntersectionObserver' in window) {
+        thumbObserver = new IntersectionObserver((entries) => {
+          for (const entry of entries) {
+            if (entry.isIntersecting) {
+              const p = parseInt(entry.target.dataset.page, 10);
+              thumbObserver.unobserve(entry.target);
+              renderSingleThumbnail(p);
+            }
           }
-        } catch (_) {}
+        }, { root: grid, rootMargin: '250px' });
+        cards.forEach((c) => thumbObserver.observe(c));
+      } else {
+        for (let i = 1; i <= Math.min(state.totalPages, 24); i++) {
+          await renderSingleThumbnail(i);
+        }
       }
     }
 
@@ -931,7 +1058,18 @@
       return url;
     }
 
-    async function callGeminiVision(jpegBase64, apiKey, primaryModel) {
+    async function sleepCancelable(ms, onTick) {
+      let remaining = Math.max(0, ms);
+      while (remaining > 0 && !state.cancelRequested) {
+        if (onTick) onTick(Math.ceil(remaining / 1000));
+        const step = Math.min(1000, remaining);
+        await new Promise((r) => setTimeout(r, step));
+        remaining -= step;
+      }
+    }
+
+    async function callGeminiVision(jpegBase64, apiKey, primaryModel, onStatus) {
+      // Ordered cleanly: try primary first, then lighter/alternative models only if overloaded
       const candidates = Array.from(new Set([
         primaryModel,
         'gemini-3.5-flash-lite',
@@ -957,8 +1095,13 @@ Each object must have:
 Return ONLY the JSON array. No markdown fences or commentary.`;
 
       let lastErr = null;
+      let rateLimitedHits = 0;
+
       for (const m of candidates) {
-        for (let attempt = 0; attempt < 2; attempt++) {
+        if (state.cancelRequested) throw new Error('Cancelled');
+        const maxAttempts = 2;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          if (state.cancelRequested) throw new Error('Cancelled');
           const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(apiKey)}`;
           try {
             const res = await fetch(endpoint, {
@@ -979,35 +1122,65 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
               })
             });
 
-            if (res.status === 503 || res.status === 429) {
-              const errText = await res.text().catch(() => '');
-              lastErr = new Error(`HTTP ${res.status} (${m}): busy, retrying...`);
-              await new Promise((r) => setTimeout(r, 1500));
+            if (res.status === 429) {
+              rateLimitedHits++;
+              const retryHeader = parseFloat(res.headers.get('retry-after') || '0');
+              const backoffMs = retryHeader > 0
+                ? Math.min(45000, Math.max(8000, retryHeader * 1000))
+                : Math.min(35000, 12000 * rateLimitedHits);
+              lastErr = new Error(`HTTP 429 (${m}): rate limit reached`);
+              await sleepCancelable(backoffMs, (sec) => {
+                if (onStatus) {
+                  onStatus(state.lang === 'ar'
+                    ? `حد الطلبات (429) — انتظار ${sec} ثانية ثم إعادة المحاولة...`
+                    : `Rate limit (429) — waiting ${sec}s before retry...`);
+                }
+              });
+              // Avoid hammering the same model twice when already rate-limited across models
+              if (rateLimitedHits >= 2) break;
               continue;
             }
+
+            if (res.status === 503) {
+              lastErr = new Error(`HTTP 503 (${m}): temporary high demand`);
+              await sleepCancelable(2500, (sec) => {
+                if (onStatus) {
+                  onStatus(state.lang === 'ar'
+                    ? `ضغط مؤقت (503) على ${m} — تجربة بديل بعد ${sec} ث...`
+                    : `Temporary load (503) on ${m} — switching in ${sec}s...`);
+                }
+              });
+              break; // switch quickly to next model on 503
+            }
+
             if (!res.ok) {
               const errText = await res.text().catch(() => '');
               lastErr = new Error(`HTTP ${res.status} (${m}): ${errText.slice(0, 120)}`);
-              break; // try next model
+              break;
             }
 
             const data = await res.json();
-            const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+            const candidate = data?.candidates?.[0];
+            const finishReason = candidate?.finishReason || '';
+            const raw = candidate?.content?.parts?.[0]?.text || '';
             const cleaned = raw.replace(/^```json\s*/i, '').replace(/^```\s*/, '').replace(/```\s*$/, '').trim();
             const s = cleaned.indexOf('[');
             const e = cleaned.lastIndexOf(']');
             if (s < 0 || e <= s) throw new Error('Invalid JSON returned by Gemini Vision');
             const parsed = JSON.parse(cleaned.slice(s, e + 1));
-            const totalChars = parsed.reduce((acc, b) => acc + ((b.text || '').length) + ((b.headers || []).join('').length) + ((b.rows || []).flat().join('').length), 0);
-            if ((!parsed.length || totalChars < 35) && m !== 'gemini-3.8-flash') {
-              // Suspiciously empty/sparse page -> retry with stronger model!
-              lastErr = new Error(`Sparse output (${totalChars} chars) from ${m}, retrying stronger model`);
+
+            // Fix #4: Only auto-retry on a stronger model if output was genuinely empty OR cut off by MAX_TOKENS.
+            // Truly blank/divider pages with short labels stay as-is (manual retry button remains available).
+            const shouldAutoRetryStronger = (parsed.length === 0 || finishReason === 'MAX_TOKENS') && m !== 'gemini-3.8-flash';
+            if (shouldAutoRetryStronger) {
+              lastErr = new Error(`Incomplete response (${finishReason || 'empty'}) from ${m}, retrying stronger model`);
               break;
             }
             return parsed;
           } catch (err) {
+            if (err.message === 'Cancelled') throw err;
             lastErr = err;
-            await new Promise((r) => setTimeout(r, 800));
+            await sleepCancelable(1000);
           }
         }
       }
@@ -1022,80 +1195,106 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
         .replaceAll('"', '&quot;');
     }
 
-    function renderDocumentPages() {
-      const container = $('outputContainer');
-      container.innerHTML = '';
-
-      for (const pageObj of state.rebuiltPages) {
-        const pageEl = document.createElement('article');
-        pageEl.className = 'doc-page';
-
-        let innerHtml = '';
-        for (const b of pageObj.blocks) {
-          const dir = b.dir === 'rtl' ? 'rtl' : 'ltr';
-          const text = escapeHtml(b.text || '');
-          switch (b.type) {
-            case 'TITLE':
-              innerHtml += `<div class="doc-title-banner" dir="${dir}">${text}</div>`;
-              break;
-            case 'HEADING':
-              innerHtml += `<h2 class="doc-heading" dir="${dir}">${text}</h2>`;
-              break;
-            case 'SUBHEADING':
-              innerHtml += `<h3 class="doc-subheading" dir="${dir}">${text}</h3>`;
-              break;
-            case 'CALLOUT':
-              innerHtml += `<div class="doc-callout" dir="${dir}">${text}</div>`;
-              break;
-            case 'BULLET':
-              innerHtml += `<div class="doc-bullet" dir="${dir}"><span class="doc-bullet-dot"></span><span>${text.replace(/^[•\-*]\s*/, '')}</span></div>`;
-              break;
-            case 'TABLE':
-              if (Array.isArray(b.headers) || Array.isArray(b.rows)) {
-                const headRow = (b.headers || []).map((h) => `<th>${escapeHtml(h)}</th>`).join('');
-                const bodyRows = (b.rows || []).map((r) => `<tr>${r.map((c) => `<td>${escapeHtml(c)}</td>`).join('')}</tr>`).join('');
-                innerHtml += `<div class="doc-table-wrap" dir="${dir}"><table class="doc-table">${headRow ? `<thead><tr>${headRow}</tr></thead>` : ''}<tbody>${bodyRows}</tbody></table></div>`;
-              }
-              break;
-            case 'IMAGE':
-              if (b.imgDataUrl) {
-                const cap = b.caption ? `<div class="doc-image-caption" dir="${dir}">${escapeHtml(b.caption)}</div>` : '';
-                innerHtml += `<figure class="doc-image-card"><img src="${b.imgDataUrl}" alt="${escapeHtml(b.caption || 'Figure')}" />${cap}</figure>`;
-              }
-              break;
-            default:
-              if (text) innerHtml += `<p class="doc-paragraph" dir="${dir}">${text}</p>`;
-          }
-        }
-
-        const charCount = pageObj.blocks.reduce((acc, b) => acc + ((b.text || '').length) + ((b.rows || []).flat().join('').length), 0);
-        const isSparse = !pageObj.isSample && charCount < 80 && !pageObj.blocks.some((b) => b.type === 'IMAGE');
-        const sparseBadge = isSparse
-          ? `<span class="no-print sparse-badge" style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:999px;font-weight:700;">⚠ محتوى قليل</span>`
-          : '';
-        const retryBtn = !pageObj.isSample
-          ? `<button type="button" class="no-print btn-retry-page" data-retry-page="${pageObj.pageNum}" style="background:#eef2ff;color:#4f46e5;padding:3px 9px;border-radius:6px;font-weight:700;cursor:pointer;border:1px solid #c7d2fe;">🔄 إعادة معالجة</button>`
-          : '';
-
-        pageEl.innerHTML = `
-          <div class="doc-top-strip"><div class="s1"></div><div class="s2"></div></div>
-          <div class="doc-body">${innerHtml}</div>
-          <div class="doc-footer" dir="ltr">
-            <span style="display:flex;align-items:center;gap:8px;">Scan Rebuild Studio ${pageObj.isSample ? '• Demo Preview' : ''} ${sparseBadge}</span>
-            <span style="display:flex;align-items:center;gap:10px;">${retryBtn}<span>Page ${pageObj.pageNum}</span></span>
-          </div>
-        `;
-        container.appendChild(pageEl);
-      }
-
+    function updateOutputMeta() {
       $('outputToolbar').classList.remove('hidden');
-      container.classList.remove('hidden');
+      $('outputContainer').classList.remove('hidden');
       $('outputMeta').textContent = state.lang === 'ar'
         ? `${state.rebuiltPages.length} صفحة معاد بناؤها بالكامل — نص قابل للتحديد والطباعة`
         : `${state.rebuiltPages.length} reconstructed page(s) — selectable & print-ready`;
-      document.querySelectorAll('.btn-retry-page').forEach((btn) => {
-        btn.addEventListener('click', () => retrySinglePage(parseInt(btn.dataset.retryPage, 10)));
-      });
+    }
+
+    function buildPageElement(pageObj) {
+      const pageEl = document.createElement('article');
+      pageEl.className = 'doc-page';
+      pageEl.dataset.rebuiltPage = String(pageObj.pageNum);
+
+      let innerHtml = '';
+      for (const b of pageObj.blocks) {
+        const dir = b.dir === 'rtl' ? 'rtl' : 'ltr';
+        const text = escapeHtml(b.text || '');
+        switch (b.type) {
+          case 'TITLE':
+            innerHtml += `<div class="doc-title-banner" dir="${dir}">${text}</div>`;
+            break;
+          case 'HEADING':
+            innerHtml += `<h2 class="doc-heading" dir="${dir}">${text}</h2>`;
+            break;
+          case 'SUBHEADING':
+            innerHtml += `<h3 class="doc-subheading" dir="${dir}">${text}</h3>`;
+            break;
+          case 'CALLOUT':
+            innerHtml += `<div class="doc-callout" dir="${dir}">${text}</div>`;
+            break;
+          case 'BULLET':
+            innerHtml += `<div class="doc-bullet" dir="${dir}"><span class="doc-bullet-dot"></span><span>${text.replace(/^[•\-*]\s*/, '')}</span></div>`;
+            break;
+          case 'TABLE':
+            if (Array.isArray(b.headers) || Array.isArray(b.rows)) {
+              const headRow = (b.headers || []).map((h) => `<th>${escapeHtml(h)}</th>`).join('');
+              const bodyRows = (b.rows || []).map((r) => `<tr>${r.map((c) => `<td>${escapeHtml(c)}</td>`).join('')}</tr>`).join('');
+              innerHtml += `<div class="doc-table-wrap" dir="${dir}"><table class="doc-table">${headRow ? `<thead><tr>${headRow}</tr></thead>` : ''}<tbody>${bodyRows}</tbody></table></div>`;
+            }
+            break;
+          case 'IMAGE':
+            if (b.imgDataUrl) {
+              const cap = b.caption ? `<div class="doc-image-caption" dir="${dir}">${escapeHtml(b.caption)}</div>` : '';
+              innerHtml += `<figure class="doc-image-card"><img src="${b.imgDataUrl}" alt="${escapeHtml(b.caption || 'Figure')}" />${cap}</figure>`;
+            }
+            break;
+          default:
+            if (text) innerHtml += `<p class="doc-paragraph" dir="${dir}">${text}</p>`;
+        }
+      }
+
+      const charCount = pageObj.blocks.reduce((acc, b) => acc + ((b.text || '').length) + ((b.rows || []).flat().join('').length), 0);
+      const isSparse = !pageObj.isSample && charCount < 80 && !pageObj.blocks.some((b) => b.type === 'IMAGE');
+      const sparseBadge = isSparse
+        ? `<span class="no-print sparse-badge" style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:999px;font-weight:700;">⚠ محتوى قليل</span>`
+        : '';
+      const retryBtn = !pageObj.isSample
+        ? `<button type="button" class="no-print btn-retry-page" data-retry-page="${pageObj.pageNum}" style="background:#eef2ff;color:#4f46e5;padding:3px 9px;border-radius:6px;font-weight:700;cursor:pointer;border:1px solid #c7d2fe;">🔄 إعادة معالجة</button>`
+        : '';
+
+      pageEl.innerHTML = `
+        <div class="doc-top-strip"><div class="s1"></div><div class="s2"></div></div>
+        <div class="doc-body">${innerHtml}</div>
+        <div class="doc-footer" dir="ltr">
+          <span style="display:flex;align-items:center;gap:8px;">Scan Rebuild Studio ${pageObj.isSample ? '• Demo Preview' : ''} ${sparseBadge}</span>
+          <span style="display:flex;align-items:center;gap:10px;">${retryBtn}<span>Page ${pageObj.pageNum}</span></span>
+        </div>
+      `;
+
+      const rb = pageEl.querySelector('.btn-retry-page');
+      if (rb) {
+        rb.addEventListener('click', () => retrySinglePage(pageObj.pageNum));
+      }
+      return pageEl;
+    }
+
+    function upsertDocumentPage(pageObj) {
+      const container = $('outputContainer');
+      const existing = container.querySelector(`article[data-rebuilt-page="${pageObj.pageNum}"]`);
+      const newEl = buildPageElement(pageObj);
+      if (existing) {
+        existing.replaceWith(newEl);
+      } else {
+        const articles = Array.from(container.querySelectorAll('article[data-rebuilt-page]'));
+        const nextEl = articles.find((a) => parseInt(a.dataset.rebuiltPage, 10) > pageObj.pageNum);
+        if (nextEl) container.insertBefore(newEl, nextEl);
+        else container.appendChild(newEl);
+      }
+      updateOutputMeta();
+    }
+
+    function renderDocumentPages() {
+      const container = $('outputContainer');
+      container.innerHTML = '';
+      const frag = document.createDocumentFragment();
+      for (const pageObj of state.rebuiltPages) {
+        frag.appendChild(buildPageElement(pageObj));
+      }
+      container.appendChild(frag);
+      updateOutputMeta();
       lucide.createIcons();
     }
 
@@ -1121,7 +1320,8 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
         if (idx >= 0) state.rebuiltPages[idx] = updated;
         else state.rebuiltPages.push(updated);
         state.rebuiltPages.sort((a, b) => a.pageNum - b.pageNum);
-        renderDocumentPages();
+        upsertDocumentPage(updated);
+        await savePageCheckpoint(updated);
         showToast(state.lang === 'ar' ? `تم تحديث صفحة ${pageNum} بنجاح!` : `Page ${pageNum} refreshed!`);
       } catch (err) {
         showToast(`Page ${pageNum}: ${err.message}`, true);
@@ -1155,11 +1355,15 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
 
       state.running = true;
       state.cancelRequested = false;
-      state.rebuiltPages = [];
+      if (!state._resuming) {
+        state.rebuiltPages = [];
+        $('outputContainer').innerHTML = '';
+        $('outputToolbar').classList.add('hidden');
+        $('outputContainer').classList.add('hidden');
+      }
+      state._resuming = false;
       $('btnStart').disabled = true;
       $('progressSection').classList.remove('hidden');
-      $('outputToolbar').classList.add('hidden');
-      $('outputContainer').classList.add('hidden');
       $('progressSection').scrollIntoView({ behavior: 'smooth', block: 'center' });
 
       const concurrency = Math.max(1, Math.min(3, parseInt($('concurrencySelect')?.value || '1', 10) || 1));
@@ -1177,7 +1381,9 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
         );
         try {
           const { canvas: srcCanvas, base64: jpeg } = await renderPageToCanvas(pageNum);
-          const blocks = await callGeminiVision(jpeg, apiKey, model);
+          const blocks = await callGeminiVision(jpeg, apiKey, model, (msg) => {
+            updateProgress(done, ordered.length, msg);
+          });
           for (const b of blocks) {
             if (b.type === 'IMAGE' && b.box_2d) {
               const croppedUrl = cropBoxToDataUrl(srcCanvas, b.box_2d);
@@ -1185,13 +1391,22 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
             }
           }
           srcCanvas.width = 0; srcCanvas.height = 0;
-          state.rebuiltPages.push({ pageNum, blocks, isSample: false });
-          // Always keep reconstructed pages in exact original order
+          const pageObj = { pageNum, blocks, isSample: false };
+          const existingIdx = state.rebuiltPages.findIndex((p) => p.pageNum === pageNum);
+          if (existingIdx >= 0) state.rebuiltPages[existingIdx] = pageObj;
+          else state.rebuiltPages.push(pageObj);
           state.rebuiltPages.sort((a, b) => a.pageNum - b.pageNum);
           done++;
-          renderDocumentPages();
+          upsertDocumentPage(pageObj);
+          await savePageCheckpoint(pageObj);
+          // Gentle pacing delay to avoid triggering RPM 429 spikes
+          if (!state.cancelRequested && done < ordered.length) {
+            await sleepCancelable(concurrency === 1 ? 1200 : 600);
+          }
         } catch (err) {
-          showToast(`Page ${pageNum}: ${err.message}`, true);
+          if (err.message !== 'Cancelled') {
+            showToast(`Page ${pageNum}: ${err.message}`, true);
+          }
           done++;
         }
         updateProgress(done, ordered.length, state.lang === 'ar' ? `تم إنجاز ${done} من ${ordered.length}` : `Completed ${done} of ${ordered.length}`);
@@ -1305,6 +1520,33 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
       updateSelectionSummary();
     });
 
+    $('btnResumeSaved').addEventListener('click', () => {
+      const saved = state._pendingCheckpoint || [];
+      if (!saved.length) return;
+      state.rebuiltPages = [...saved];
+      state._resuming = true;
+      renderDocumentPages();
+      const doneSet = new Set(saved.map((p) => p.pageNum));
+      state.selectedPages = new Set();
+      for (let i = 1; i <= state.totalPages; i++) {
+        if (!doneSet.has(i)) state.selectedPages.add(i);
+        syncThumbUI(i);
+      }
+      updateSelectionSummary();
+      $('resumeBanner').classList.add('hidden');
+      showToast(state.lang === 'ar'
+        ? `تم استعادة ${saved.length} صفحة — تم تحديد المتبقي (${state.selectedPages.size}) فقط`
+        : `Restored ${saved.length} pages — selected remaining (${state.selectedPages.size})`);
+    });
+
+    $('btnDiscardSaved').addEventListener('click', async () => {
+      await clearSessionCheckpoints(getSessionKey());
+      state._pendingCheckpoint = [];
+      state._resuming = false;
+      $('resumeBanner').classList.add('hidden');
+      showToast(state.lang === 'ar' ? 'تم مسح التقدّم المحفوظ لهذا الملف' : 'Cleared saved progress');
+    });
+
     $('btnStart').addEventListener('click', startRebuild);
     $('btnCancel').addEventListener('click', () => { state.cancelRequested = true; });
     $('btnDownloadPdf').addEventListener('click', async () => {
@@ -1400,6 +1642,7 @@ Return ONLY the JSON array. No markdown fences or commentary.`;
       clone.querySelector('body')?.classList.remove('dark', 'bg-slate-950', 'text-slate-100');
       clone.querySelector('body')?.classList.add('bg-slate-50', 'text-slate-900');
       clone.querySelectorAll('.no-print').forEach((el) => el.remove());
+      clone.querySelectorAll('script').forEach((el) => el.remove());
       const blob = new Blob(['<!DOCTYPE html>\n' + clone.outerHTML], { type: 'text/html;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
